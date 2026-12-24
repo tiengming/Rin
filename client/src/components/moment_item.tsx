@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Markdown } from "./markdown";
 import { timeago } from "../utils/timeago";
 import { useState, useRef, useEffect } from "react";
+import { ImageWithFallback } from "./image-with-fallback";
 
 interface Moment {
     id: number;
@@ -35,41 +36,57 @@ export function MomentItem({
     const contentRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        if (contentRef.current) {
-            const height = contentRef.current.scrollHeight;
-            if (height > MAX_HEIGHT) {
-                setShouldFold(true);
-            }
+        setIsExpanded(false);
+    }, [moment.id, moment.content]);
+
+    useEffect(() => {
+        const element = contentRef.current;
+        if (!element) {
+            return;
         }
+
+        const measure = () => {
+            setShouldFold(element.scrollHeight > MAX_HEIGHT);
+        };
+
+        measure();
+
+        if (typeof ResizeObserver === "undefined") {
+            return;
+        }
+
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
     }, [moment.content]);
     
     return (
-        <div className="bg-w p-4 rounded-lg">
-            <div className="flex justify-between">
-                <div className="flex items-center space-x-3">
-                    <img 
-                        src={moment.user.avatar} 
-                        alt={moment.user.username} 
-                        className="w-8 h-8 rounded-full object-cover"
+        <div className="min-w-0 rounded-lg bg-w p-4">
+            <div className="flex min-w-0 justify-between gap-3">
+                <div className="flex min-w-0 items-center space-x-3">
+                    <ImageWithFallback
+                        src={moment.user.avatar}
+                        alt={moment.user.username}
+                        className="h-8 w-8 rounded-full"
                     />
-                    <div>
-                        <p className="t-primary font-bold">
+                    <div className="min-w-0">
+                        <p className="truncate t-primary">
                             {moment.user.username}
                         </p>
                         <p className="space-x-2 t-secondary text-xs">
                             <span title={new Date(createdAt).toLocaleString()}> 
-                                {createdAt === updatedAt ? timeago(createdAt) : t('feed_card.published', { time: timeago(createdAt) })}
+                                {createdAt === updatedAt ? timeago(createdAt) : t('feed_card.published$time', { time: timeago(createdAt) })}
                             </span> 
                             {createdAt !== updatedAt && 
                                 <span title={new Date(updatedAt).toLocaleString()}> 
-                                    {t('feed_card.updated', { time: timeago(updatedAt) })}
+                                    {t('feed_card.updated$time', { time: timeago(updatedAt) })}
                                 </span> 
                             } 
                         </p>
                     </div>
                 </div>
                 {canManage && (
-                    <div>
+                    <div className="shrink-0">
                         <div className="flex gap-2">
                             <button
                                 aria-label={t("edit")}
@@ -102,7 +119,7 @@ export function MomentItem({
                             onClick={() => setIsExpanded(true)}
                             className="pointer-events-auto bg-neutral-100 dark:bg-neutral-800 text-sm px-6 py-2 rounded-full shadow-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-all font-medium t-primary"
                         >
-                            {t('moments.expand') || '展开查看全部'}
+                            {t('moments.expand')}
                         </button>
                     </div>
                 )}

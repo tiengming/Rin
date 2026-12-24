@@ -4,6 +4,11 @@ import type { ConfigWrapper } from "@rin/config";
 import type { Profile } from "../state/profile";
 import { ClientConfigContext } from "../state/config";
 import { ProfileContext } from "../state/profile";
+import {
+  normalizeClarityId,
+  normalizeGoogleAnalyticsId,
+  normalizeVerificationToken,
+} from "./analytics-config";
 
 export function AppProviders({
   children,
@@ -14,10 +19,10 @@ export function AppProviders({
   config: ConfigWrapper;
   profile: Profile | undefined | null;
 }) {
-  const googleVerification = config.get<string>("site.google_verification");
-  const microsoftVerification = config.get<string>("site.microsoft_verification");
-  const googleAnalyticsId = config.get<string>("site.google_analytics_id");
-  const microsoftClarityId = config.get<string>("site.microsoft_clarity_id");
+  const googleVerification = normalizeVerificationToken(config.get<string>("site.google_verification"));
+  const microsoftVerification = normalizeVerificationToken(config.get<string>("site.microsoft_verification"));
+  const googleAnalyticsId = normalizeGoogleAnalyticsId(config.get<string>("site.google_analytics_id"));
+  const microsoftClarityId = normalizeClarityId(config.get<string>("site.microsoft_clarity_id"));
 
   const siteName = config.get<string>("site.name") || "Rin";
   const siteDescription = config.get<string>("site.description") || "";
@@ -65,7 +70,7 @@ export function AppProviders({
                 window.dataLayer = window.dataLayer || [];
                 function gtag(){dataLayer.push(arguments);}
                 gtag('js', new Date());
-                gtag('config', '${googleAnalyticsId}');
+                gtag('config', ${JSON.stringify(googleAnalyticsId)});
               `}
             </script>
           )}
@@ -76,7 +81,7 @@ export function AppProviders({
                     c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
                     t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
                     y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
-                })(window, document, "clarity", "script", "${microsoftClarityId}");
+                })(window, document, "clarity", "script", ${JSON.stringify(microsoftClarityId)});
               `}
             </script>
           )}

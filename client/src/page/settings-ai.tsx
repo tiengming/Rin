@@ -15,8 +15,10 @@ import { Button } from "../components/button";
 import { useAlert } from "../components/dialog";
 import { ItemTitle } from "./settings-items";
 import {
+  AI_IMAGE_MODEL_PRESETS,
   AI_MODEL_PRESETS,
   AI_PROVIDER_PRESETS,
+  DEFAULT_WORKER_IMAGE_MODEL,
   buildAITestRequest,
   getAIProviderFields,
   getAIProviderPreset,
@@ -47,24 +49,7 @@ export function AISummarySettings({
   const [workersModels, setWorkersModels] = useState<{ text: {id: string, name: string}[], image: {id: string, name: string}[], audio: {id: string, name: string}[] } | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
 
-  useEffect(() => {
-    if (value.provider === "worker-ai" && !workersModels) {
-      handleFetchWorkersModels(true);
-    }
-  }, [value.provider]);
-
-  const handleProviderChange = (nextProvider: string) => {
-    const preset = getAIProviderPreset(nextProvider);
-    const models = AI_MODEL_PRESETS[nextProvider] || [];
-
-    onChange({
-      provider: nextProvider,
-      apiUrl: preset?.url ?? "",
-      model: models[0] ?? value.model,
-    });
-  };
-
-  const handleFetchWorkersModels = async (silent: boolean = false) => {
+  async function handleFetchWorkersModels(silent: boolean = false) {
     setFetchingModels(true);
     try {
       const { data } = await client.config.aiModels();
@@ -83,6 +68,26 @@ export function AISummarySettings({
     } finally {
       setFetchingModels(false);
     }
+  }
+
+  useEffect(() => {
+    if (value.provider === "worker-ai" && !workersModels) {
+      void handleFetchWorkersModels(true);
+    }
+    // Only fetch once when switching to Workers AI; avoid re-fetching on every parent draft update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value.provider]);
+
+  const handleProviderChange = (nextProvider: string) => {
+    const preset = getAIProviderPreset(nextProvider);
+    const models = AI_MODEL_PRESETS[nextProvider] || [];
+
+    onChange({
+      provider: nextProvider,
+      apiUrl: preset?.url ?? "",
+      model: models[0] ?? value.model,
+      ...(nextProvider === "worker-ai" ? { imageModel: DEFAULT_WORKER_IMAGE_MODEL } : {}),
+    });
   };
 
   const handleTestModel = async () => {
@@ -245,21 +250,17 @@ export function AISummarySettings({
                 ) : null}
                 {value.provider === 'worker-ai' && (
                   <div className="space-y-2 lg:col-span-2 mt-4">
-                    <p className="text-sm font-medium t-primary">{t("AI 图片生成模型")}</p>
+                    <p className="text-sm font-medium t-primary">{t("settings.ai_summary.image_model.title")}</p>
                     <SearchableSelect
-                      value={value.imageModel || "@cf/black-forest-labs/flux-1-schnell"}
+                      value={value.imageModel || DEFAULT_WORKER_IMAGE_MODEL}
                       onChange={(nextValue) => {
                         onChange({ imageModel: nextValue });
                       }}
                       options={workersModels?.image
                         ? workersModels.image.map(m => ({ label: m.name, value: m.id }))
-                        : [
-                          { label: "FLUX.1-schnell", value: "@cf/black-forest-labs/flux-1-schnell" },
-                          { label: "Stable Diffusion XL", value: "@cf/stabilityai/stable-diffusion-xl-base-1.0" },
-                          { label: "DreamShaper 8", value: "@cf/lykon/dreamshaper-8-lcm" },
-                        ]
+                        : AI_IMAGE_MODEL_PRESETS
                       }
-                      placeholder="选择图片生成模型"
+                      placeholder={t("settings.ai_summary.image_model.placeholder")}
                       searchable={true}
                       allowCustomValue
                     />

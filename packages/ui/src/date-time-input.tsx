@@ -38,12 +38,55 @@ function formatDisplay(value?: Date) {
     return "";
   }
 
-  const year = value.getFullYear();
+  const year = `${value.getFullYear()}`.padStart(4, "0");
   const month = `${value.getMonth() + 1}`.padStart(2, "0");
   const day = `${value.getDate()}`.padStart(2, "0");
   const hours = `${value.getHours()}`.padStart(2, "0");
   const minutes = `${value.getMinutes()}`.padStart(2, "0");
   return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+export function parseDateTimeInput(input: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/.exec(input.trim());
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hours = match[4] === undefined ? 0 : Number(match[4]);
+  const minutes = match[5] === undefined ? 0 : Number(match[5]);
+
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return null;
+  }
+
+  const parsed = new Date(0);
+  parsed.setFullYear(year, month - 1, day);
+  parsed.setHours(hours, minutes, 0, 0);
+
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day ||
+    parsed.getHours() !== hours ||
+    parsed.getMinutes() !== minutes
+  ) {
+    return null;
+  }
+
+  return parsed;
 }
 
 function getMonthGrid(cursor: Date) {
@@ -83,6 +126,7 @@ export function DateTimeInput({
   className?: string;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const isEditingRef = useRef(false);
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState(() => value ? formatDisplay(value) : "");
   const [cursor, setCursor] = useState<Date>(value ? new Date(value) : new Date());
@@ -94,11 +138,32 @@ export function DateTimeInput({
       setCursor(new Date(value));
       setHours(`${value.getHours()}`.padStart(2, "0"));
       setMinutes(`${value.getMinutes()}`.padStart(2, "0"));
-      setInputValue(formatDisplay(value));
-    } else {
+      if (!isEditingRef.current) {
+        setInputValue(formatDisplay(value));
+      }
+    } else if (!isEditingRef.current) {
       setInputValue("");
     }
   }, [value]);
+
+  function commitInput(rawValue: string) {
+    const trimmed = rawValue.trim();
+    const parsed = trimmed ? parseDateTimeInput(trimmed) : null;
+
+    if (!parsed) {
+      setInputValue(value ? formatDisplay(value) : "");
+      return;
+    }
+
+    setInputValue(formatDisplay(parsed));
+    setCursor(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
+    setHours(`${parsed.getHours()}`.padStart(2, "0"));
+    setMinutes(`${parsed.getMinutes()}`.padStart(2, "0"));
+
+    if (!value || value.getTime() !== parsed.getTime()) {
+      onChange(parsed);
+    }
+  }
 
   useEffect(() => {
     function handlePointerDown(event: MouseEvent) {
@@ -143,18 +208,26 @@ export function DateTimeInput({
           value={inputValue}
           onChange={(e) => {
             setInputValue(e.target.value);
-            const val = e.target.value;
-            // Basic YYYY-MM-DD HH:mm or YYYY-MM-DD support
-            if (val.length >= 10) {
-              const parsed = new Date(val);
-              if (!isNaN(parsed.getTime())) {
-                onChange(parsed);
-              }
-            }
           }}
           onFocus={() => {
+            isEditingRef.current = true;
             setCursor(value ? new Date(value) : new Date());
             setIsOpen(true);
+          }}
+          onBlur={() => {
+            isEditingRef.current = false;
+            commitInput(inputValue);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitInput(inputValue);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              isEditingRef.current = false;
+              setInputValue(value ? formatDisplay(value) : "");
+              setIsOpen(false);
+            }
           }}
           placeholder="YYYY-MM-DD HH:mm"
           className="w-full bg-transparent outline-none t-primary placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
@@ -254,6 +327,8 @@ export function DateTimeInput({
             <button
               type="button"
               onClick={() => {
+                isEditingRef.current = false;
+                setInputValue("");
                 onChange(undefined);
                 setIsOpen(false);
               }}

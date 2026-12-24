@@ -54,18 +54,23 @@ export function attachImageMetadataToUrl(url: string, metadata: ImageMetadata = 
   return `${baseUrl}#${params.toString()}`;
 }
 
-function normalizeImageUrl(url: string) {
+const DOMAIN_LIKE_IMAGE_URL = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?\//i;
+
+export function normalizeImageUrl(url: string) {
   if (
     url.startsWith("http://") ||
     url.startsWith("https://") ||
     url.startsWith("/") ||
     url.startsWith("data:") ||
-    url.startsWith("blob:")
+    url.startsWith("blob:") ||
+    url.startsWith("./") ||
+    url.startsWith("../")
   ) {
     return url;
   }
-  // If it contains a dot and doesn't start with a protocol, assume it's a domain-relative path missing https
-  if (url.includes(".")) {
+  // Only prepend https for host-looking URLs such as cdn.example.com/image.png.
+  // Relative paths like images/photo.png or ./photo.png must stay relative.
+  if (!url.startsWith(".") && DOMAIN_LIKE_IMAGE_URL.test(url)) {
     return `https://${url}`;
   }
   return url;

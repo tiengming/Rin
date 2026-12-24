@@ -11,6 +11,11 @@ English | [简体中文](./README_zh_CN.md)
 [![Discord](https://img.shields.io/badge/Discord-openRin-red?style=for-the-badge&color=%236e7acc)](https://discord.gg/JWbSTHvAPN)
 [![Telegram](https://img.shields.io/badge/Telegram-openRin-red?style=for-the-badge&color=%233390EC)](https://t.me/openRin)
 
+> [!NOTE]
+> Rin is currently in low-maintenance mode, with no active day-to-day development or response SLA.
+> The maintainer primarily reviews and merges small, focused community PRs for features and bug fixes when time permits.
+> See [SECURITY.md](./SECURITY.md) for the threat model and security reporting policy. Focused PRs based on `main` are preferred for in-scope security fixes and hardening.
+
 ## Introduction
 
 Rin is a modern, serverless blog platform built entirely on Cloudflare's developer platform: Pages for hosting, Workers for serverless functions, D1 for SQLite database, and R2 for object storage. Deploy your personal blog with just a domain name pointed to Cloudflare—no server management required.
@@ -69,6 +74,9 @@ Run the test suite to ensure everything works:
 ```bash
 # Run all tests (client + server)
 bun run test
+
+# Run client tests only
+bun run test:client
 
 # Run server tests only
 bun run test:server
@@ -156,11 +164,11 @@ Full documentation is available at https://docs.openrin.org.
 
 ## Star History
 
-<a href="https://star-history.com/#openRin/Rin&Date">
+<a href="https://star-history.dera.page/#openRin/Rin&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=openRin/Rin&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=openRin/Rin&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=openRin/Rin&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
  </picture>
 </a>
 

@@ -1,6 +1,6 @@
 import i18n from 'i18next';
 import _ from 'lodash';
-import {useCallback, useEffect, useState} from "react";
+import {useCallback, useContext, useEffect, useState} from "react";
 import {Helmet} from "react-helmet";
 import {useTranslation} from "react-i18next";
 import Loading from 'react-loading';
@@ -10,6 +10,7 @@ import { DateTimeInput, FlatMetaRow, FlatPanel } from "@rin/ui";
 import { client } from "../app/runtime";
 import {Cache} from '../utils/cache';
 import {useSiteConfig} from "../hooks/useSiteConfig";
+import {ClientConfigContext} from "../state/config";
 import {siteName} from "../utils/constants";
 import mermaid from 'mermaid';
 import { MarkdownEditor } from '../components/markdown_editor';
@@ -120,6 +121,9 @@ async function update({
 export function WritingPage({ id }: { id?: number }) {
   const { t } = useTranslation();
   const siteConfig = useSiteConfig();
+  const clientConfig = useContext(ClientConfigContext);
+  const aiEnabledValue = clientConfig.get<unknown>("ai_summary.enabled");
+  const aiEnabled = aiEnabledValue === true || aiEnabledValue === "true";
   const cache = Cache.with(id);
   const [title, setTitle] = cache.useCache("title", "");
   const [summary, setSummary] = cache.useCache("summary", "");
@@ -134,6 +138,10 @@ export function WritingPage({ id }: { id?: number }) {
   const { showAlert, AlertUI } = useAlert()
 
   const handleAiAction = async (action: 'summary' | 'tags' | 'reformat' | 'image') => {
+    if (!aiEnabled) {
+      showAlert(t("ai_actions.disabled"));
+      return;
+    }
     if (!content && action !== 'image') {
       showAlert(t("content.empty"));
       return;
@@ -154,7 +162,7 @@ export function WritingPage({ id }: { id?: number }) {
         if (data?.content) setContent(data.content);
         else if (error) showAlert(error.value);
       } else if (action === 'image') {
-        const prompt = summary || title || "A beautiful cover image for a blog post";
+        const prompt = [summary, title].map((item) => item.trim()).filter(Boolean).join(" - ") || t("ai_actions.image_prompt_fallback");
         const { data, error } = await client.config.aiImage({ prompt });
         if (data?.url) {
           const imgMarkdown = `\n![AI Cover](${data.url})\n`;
@@ -226,7 +234,7 @@ export function WritingPage({ id }: { id?: number }) {
         .then(({ data }) => {
           if (data) {
             if (title == "" && data.title) setTitle(data.title);
-            if (tags == "" && data.hashtags)
+            if (tags == "" && Array.isArray(data.hashtags))
               setTags(data.hashtags.map(({ name }: {name: string}) => `#${name}`).join(" "));
             if (alias == "" && (data as any).alias) setAlias((data as any).alias);
             if (content == "") setContent(data.content);
@@ -279,40 +287,46 @@ export function WritingPage({ id }: { id?: number }) {
   function MetaInput({ className }: { className?: string }) {
     return (
         <FlatPanel className={className}>
-          <div className="mb-6 flex flex-wrap gap-2 rounded-xl bg-secondary p-2 border border-black/5 dark:border-white/5">
-            <button
-              onClick={() => handleAiAction('summary')}
-              disabled={!!aiLoading}
-              title="根据正文自动生成文章摘要"
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-            >
-              {aiLoading === 'summary' ? <Loading type="spin" height={12} width={12} /> : '✨'} {t('AI 摘要')}
-            </button>
-            <button
-              onClick={() => handleAiAction('tags')}
-              disabled={!!aiLoading}
-              title="根据正文自动提取文章标签"
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-            >
-              {aiLoading === 'tags' ? <Loading type="spin" height={12} width={12} /> : '🏷️'} {t('AI 标签')}
-            </button>
-            <button
-              onClick={() => handleAiAction('image')}
-              disabled={!!aiLoading}
-              title="根据标题生成一张精美的文章配图"
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-            >
-              {aiLoading === 'image' ? <Loading type="spin" height={12} width={12} /> : '🎨'} {t('AI 配图')}
-            </button>
-            <button
-              onClick={() => handleAiAction('reformat')}
-              disabled={!!aiLoading}
-              title="AI 自动优化文章排版、纠正错别字"
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
-            >
-              {aiLoading === 'reformat' ? <Loading type="spin" height={12} width={12} /> : '🪄'} {t('AI 排版')}
-            </button>
-          </div>
+          {aiEnabled && (
+            <div className="mb-6 flex flex-wrap gap-2 rounded-xl bg-secondary p-2 border border-black/5 dark:border-white/5">
+              <button
+                type="button"
+                onClick={() => handleAiAction('summary')}
+                disabled={!!aiLoading}
+                title={t('ai_actions.summary_title')}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+              >
+                {aiLoading === 'summary' ? <Loading type="spin" height={12} width={12} /> : '✨'} {t('ai_actions.summary')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAiAction('tags')}
+                disabled={!!aiLoading}
+                title={t('ai_actions.tags_title')}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+              >
+                {aiLoading === 'tags' ? <Loading type="spin" height={12} width={12} /> : '🏷️'} {t('ai_actions.tags')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAiAction('image')}
+                disabled={!!aiLoading}
+                title={t('ai_actions.image_title')}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+              >
+                {aiLoading === 'image' ? <Loading type="spin" height={12} width={12} /> : '🎨'} {t('ai_actions.image')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAiAction('reformat')}
+                disabled={!!aiLoading}
+                title={t('ai_actions.reformat_title')}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium t-primary hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-50"
+              >
+                {aiLoading === 'reformat' ? <Loading type="spin" height={12} width={12} /> : '🪄'} {t('ai_actions.reformat')}
+              </button>
+            </div>
+          )}
           <div className="flex flex-row gap-4 border-b border-black/5 pb-5 dark:border-white/5 items-start justify-between">
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-theme/70">{t('writing')}</p>

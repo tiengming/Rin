@@ -166,6 +166,76 @@ describe('FeedService', () => {
             expect(data.title).toBe('Test Feed');
         });
 
+        it('should prefer a numeric feed id over another feed numeric alias', async () => {
+            const firstRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Previous Feed',
+                    alias: '2',
+                    content: 'Previous Content',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+            expect(firstRes.status).toBe(200);
+
+            const secondRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Target Feed',
+                    content: 'Target Content',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+            expect(secondRes.status).toBe(200);
+            const secondData = await secondRes.json() as any;
+
+            const getRes = await app.request(`/${secondData.insertedId}`, { method: 'GET' }, env);
+
+            expect(getRes.status).toBe(200);
+            const data = await getRes.json() as any;
+            expect(data.id).toBe(secondData.insertedId);
+            expect(data.title).toBe('Target Feed');
+            expect(data.content).toBe('Target Content');
+        });
+
+        it('should return feed by non-numeric alias', async () => {
+            const createRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Alias Feed',
+                    alias: 'custom-slug',
+                    content: 'Alias Content',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+
+            expect(createRes.status).toBe(200);
+
+            const getRes = await app.request('/custom-slug', { method: 'GET' }, env);
+
+            expect(getRes.status).toBe(200);
+            const data = await getRes.json() as any;
+            expect(data.title).toBe('Alias Feed');
+        });
+
         it('should return AI summary generation status for a queued feed', async () => {
             await serverConfig.set('ai_summary.enabled', 'true', false);
             await serverConfig.set('ai_summary.provider', 'worker-ai', false);
@@ -193,6 +263,66 @@ describe('FeedService', () => {
             const data = await getRes.json() as any;
             expect(data.ai_summary_status).toBe('pending');
             expect(data.ai_summary_error).toBe('');
+        });
+
+        it('should count the first visitor and keep repeat visits unique', async () => {
+            const createRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Visitor Statistics',
+                    content: 'Content for visitor statistics',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+            expect(createRes.status).toBe(200);
+            const { insertedId } = await createRes.json() as { insertedId: number };
+
+            for (const [ip, pv, uv] of [
+                ['192.0.2.1', 1, 1],
+                ['192.0.2.2', 2, 2],
+                ['192.0.2.2', 3, 2],
+                ['192.0.2.1', 4, 2],
+            ] as const) {
+                const res = await app.request(`/${insertedId}`, {
+                    headers: { 'cf-connecting-ip': ip },
+                }, env);
+                expect(res.status).toBe(200);
+                expect(await res.json()).toMatchObject({ pv, uv });
+            }
+        });
+
+        it('should not record visits when the counter is disabled', async () => {
+            await clientConfig.set('counter.enabled', false);
+            const createRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Disabled Visitor Statistics',
+                    content: 'Content without visitor statistics',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+            expect(createRes.status).toBe(200);
+            const { insertedId } = await createRes.json() as { insertedId: number };
+            const res = await app.request(`/${insertedId}`, {
+                headers: { 'cf-connecting-ip': '192.0.2.1' },
+            }, env);
+
+            expect(res.status).toBe(200);
+            expect(await res.json()).toMatchObject({ pv: 0, uv: 0 });
+            expect(await db.query.visitStats.findMany()).toHaveLength(0);
+            expect(await db.query.visits.findMany()).toHaveLength(0);
         });
 
         it('should return 404 for non-existent feed', async () => {
@@ -312,10 +442,34 @@ describe('FeedService', () => {
                     title: 'Test',
                     content: '',
                     tags: [],
+                    draft: false,
+                    listed: true,
                 }),
             }, env);
 
             expect(res.status).toBe(400);
+            expect(await res.text()).toBe('Content is required');
+        });
+
+        it('should reject invalid contract field types before writing', async () => {
+            const res = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Invalid tags',
+                    content: 'Content',
+                    tags: 'not-an-array',
+                    draft: false,
+                    listed: true,
+                }),
+            }, env);
+
+            expect(res.status).toBe(400);
+            expect(await res.text()).toBe('tags must be an array');
+            expect(sqlite.query('SELECT COUNT(*) AS count FROM feeds').get()).toEqual({ count: 0 });
         });
     });
 
@@ -360,6 +514,60 @@ describe('FeedService', () => {
             const getRes = await app.request(`/${feedId}`, { method: 'GET' }, env);
             const data = await getRes.json() as any;
             expect(data.title).toBe('Updated Title');
+        });
+
+        it('should return updated content through unchanged alias after edit', async () => {
+            await clientConfig.set('counter.enabled', false);
+
+            const createRes = await app.request('/', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Alias Title',
+                    alias: 'alias-post',
+                    content: 'Original alias content',
+                    listed: true,
+                    draft: false,
+                    tags: [],
+                }),
+            }, env);
+
+            expect(createRes.status).toBe(200);
+            const createData = await createRes.json() as any;
+            const feedId = createData.insertedId;
+
+            const cachedAliasRes = await app.request('/alias-post', { method: 'GET' }, env);
+            expect(cachedAliasRes.status).toBe(200);
+            expect(((await cachedAliasRes.json()) as any).content).toBe('Original alias content');
+
+            const updateRes = await app.request(`/${feedId}`, {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer mock_token_1',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    title: 'Alias Title Updated',
+                    alias: 'alias-post',
+                    content: 'Updated alias content',
+                    listed: true,
+                }),
+            }, env);
+
+            expect(updateRes.status).toBe(200);
+
+            const aliasRes = await app.request('/alias-post', { method: 'GET' }, env);
+            expect(aliasRes.status).toBe(200);
+            const aliasData = await aliasRes.json() as any;
+            expect(aliasData.title).toBe('Alias Title Updated');
+            expect(aliasData.content).toBe('Updated alias content');
+
+            const idRes = await app.request(`/${feedId}`, { method: 'GET' }, env);
+            expect(idRes.status).toBe(200);
+            expect(((await idRes.json()) as any).content).toBe('Updated alias content');
         });
 
         it('should require admin permission to update', async () => {

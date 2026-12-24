@@ -1,6 +1,6 @@
 {
   "name": "@rin/api",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/bun": "^1.1.2",
     "typescript": "^5.7.3"
   }
 }

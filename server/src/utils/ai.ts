@@ -24,6 +24,7 @@ export const WORKER_AI_MODELS: Record<string, string> = {
     "mistral-7b-v0.3": "@cf/mistral/mistral-7b-instruct-v0.3",
     "gemma-2b": "@cf/google/gemma-2b-it-lora",
     "deepseek-r1-distill-qwen-32b": "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+    "qwen-1.5-7b-chat": "@cf/qwen/qwen1.5-7b-chat-awq",
 
     // Image Generation Models
     "flux-1-schnell": "@cf/black-forest-labs/flux-1-schnell",
@@ -141,10 +142,7 @@ function extractAIText(response: unknown): string | null {
     }
 
     if (text) {
-        // Strip reasoning/thinking tags common in models like DeepSeek
-        text = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-        text = text.replace(/<think>[\s\S]*$/g, "").trim();
-        return text;
+        return stripReasoningTags(text);
     }
 
     return null;
@@ -156,7 +154,8 @@ function extractAIText(response: unknown): string | null {
 async function executeWorkerAI(
     env: Env,
     modelId: string,
-    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+    maxTokens = 2048,
 ): Promise<string | null> {
     if (!env.AI || typeof env.AI.run !== "function") {
         throw new Error("Workers AI binding is not configured");
@@ -165,7 +164,7 @@ async function executeWorkerAI(
     // Worker AI uses messages format for chat models
     const response = await env.AI.run(getWorkerAIModelId(modelId) as any, {
         messages,
-        max_tokens: 2048, // Increase max tokens for summaries and reformatting
+        max_tokens: maxTokens,
     } as any);
 
     return extractAIText(response);
@@ -253,7 +252,8 @@ async function executeExternalAI(
         api_key: string;
         api_url: string;
     },
-    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+    maxTokens = 500,
 ): Promise<string | null> {
     const { provider, model, api_key, api_url } = config;
 
@@ -272,7 +272,7 @@ async function executeExternalAI(
         body: JSON.stringify({
             model: model,
             messages,
-            max_tokens: 500,
+            max_tokens: maxTokens,
             temperature: 0.3,
         }),
     });
@@ -376,15 +376,16 @@ export async function executeAITask(
         if (provider === 'worker-ai') {
             const fullModelName = getWorkerAIModelId(model);
             result = await executeWorkerAI(
-                env, 
-                fullModelName, 
+                env,
+                fullModelName,
                 messages,
+                maxTokens,
             );
         } else {
             result = await executeExternalAI({
                 ...config,
                 model: config.model, // Ensure we use the configured model
-            }, messages);
+            }, messages, maxTokens);
         }
 
         if (!result || !result.trim()) {
@@ -395,7 +396,16 @@ export async function executeAITask(
             };
         }
 
-        return { result: result, skipped: false };
+        const cleaned = stripReasoningTags(result);
+        if (!cleaned.trim()) {
+            return {
+                result: null,
+                skipped: false,
+                error: `AI response contained only reasoning tags with no final answer (provider "${provider}", model "${model}")`,
+            };
+        }
+
+        return { result: cleaned, skipped: false };
     } catch (error) {
         console.error(`[AI Task] Failed:`, error);
         return {
@@ -422,8 +432,17 @@ export async function generateAISummaryResult(
     const summaryInput = cleanContent.length > 5000 ? cleanContent.slice(0, 5000) : cleanContent;
     const { result, skipped, error } = await executeAITask(env, serverConfig, summaryInput, AI_SUMMARY_SYSTEM_PROMPT, 512);
 
+    const cleanedResult = result ? stripReasoningTags(result) : result;
+    if (result && result.trim() && !cleanedResult?.trim()) {
+        return {
+            summary: null,
+            skipped: false,
+            error: `AI response contained only reasoning tags with no final answer`,
+        };
+    }
+
     // Ensure the summary is not cut off in the middle of a sentence
-    let finalSummary = result;
+    let finalSummary = cleanedResult;
     if (finalSummary && finalSummary.length > 0) {
         // Find the last complete sentence punctuation
         const punctuations = ['。', '！', '？', '.', '!', '?'];
@@ -468,6 +487,20 @@ export async function generateAIImage(
             error: error instanceof Error ? error.message : String(error)
         };
     }
+}
+
+export function stripReasoningTags(text: string): string {
+    if (!text) return "";
+
+    let out = text;
+    out = out.replace(/<think(?:\s[^>]*)?>[\s\S]*?<\/think\s*>/gi, "");
+    out = out.replace(/<think(?:\s[^>]*)?>[\s\S]*$/gi, "");
+    out = out.replace(/<thinking(?:\s[^>]*)?>[\s\S]*?<\/thinking\s*>/gi, "");
+    out = out.replace(/<thinking(?:\s[^>]*)?>[\s\S]*$/gi, "");
+    out = out.replace(/<reasoning(?:\s[^>]*)?>[\s\S]*?<\/reasoning\s*>/gi, "");
+    out = out.replace(/<reasoning(?:\s[^>]*)?>[\s\S]*$/gi, "");
+
+    return out.trim();
 }
 
 /**

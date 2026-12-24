@@ -1,9 +1,8 @@
-import { SearchableSelect, SettingsBadge, SettingsCard, SettingsCardBody, SettingsCardHeader, SettingsCardRow } from "@rin/ui";
+import { Modal, SearchableSelect, SettingsBadge, SettingsCard, SettingsCardBody, SettingsCardHeader, SettingsCardRow } from "@rin/ui";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Helmet } from "react-helmet";
 import { useTranslation } from "react-i18next";
 import ReactLoading from "react-loading";
-import Modal from "react-modal";
 import { client, oauth_url } from "../app/runtime";
 import { Button } from "../components/button";
 import { useAlert } from "../components/dialog.tsx";
@@ -25,6 +24,7 @@ import {
   areSettingsDraftsEqual,
   buildAIConfigDraftValue,
   createSettingsConfigWrappers,
+  exportRinBackupArchive,
   importWordPressFile,
   loadSettingsConfigState,
   mergeSessionConfig,
@@ -59,6 +59,13 @@ export function Settings() {
   const [saving, setSaving] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookTestMessage, setWebhookTestMessage] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportScopes, setExportScopes] = useState({
+    includeEntries: true,
+    includeMoments: true,
+    includeComments: true,
+    includeFriends: true,
+  });
   const [draft, setDraft] = useState<SettingsDraft>({ clientConfig: {}, serverConfig: {} });
   const [initialDraft, setInitialDraft] = useState<SettingsDraft>({ clientConfig: {}, serverConfig: {} });
   const [hasStoredAiApiKey, setHasStoredAiApiKey] = useState(false);
@@ -135,6 +142,15 @@ export function Settings() {
     const file = e.target.files?.[0];
     if (file) {
       await uploadFavicon(file, t, showAlert);
+    }
+  }
+
+  async function handleExportArchive() {
+    setExporting(true);
+    try {
+      await exportRinBackupArchive(t, showAlert, exportScopes);
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -627,6 +643,64 @@ export function Settings() {
             accept="application/xml"
             onFileChange={onFileChange}
           />
+          <div className="w-full">
+            <SettingsCard>
+              <SettingsCardRow
+                header={
+                  <SettingsCardHeader
+                    title={t("settings.export.title", { defaultValue: "Export Backup (.zip)" })}
+                    description={t("settings.export.desc", {
+                      defaultValue: "Export selected posts, aliases, images, moments, comments, and friends into a .zip archive.",
+                    })}
+                  />
+                }
+                action={
+                  <Button
+                    title={
+                      exporting
+                        ? t("settings.export.exporting", { defaultValue: "Exporting..." })
+                        : t("settings.export.button", { defaultValue: "Export" })
+                    }
+                    disabled={
+                      exporting ||
+                      (!exportScopes.includeEntries &&
+                        !exportScopes.includeMoments &&
+                        !exportScopes.includeComments &&
+                        !exportScopes.includeFriends)
+                    }
+                    onClick={handleExportArchive}
+                  />
+                }
+              />
+              <SettingsCardBody>
+                <div className="flex flex-wrap gap-4 text-sm text-neutral-700 dark:text-neutral-300">
+                  {(
+                    [
+                      ["includeEntries", t("settings.export.scope.entries", { defaultValue: "Posts & Aliases" })],
+                      ["includeMoments", t("settings.export.scope.moments", { defaultValue: "Moments" })],
+                      ["includeComments", t("settings.export.scope.comments", { defaultValue: "Comments" })],
+                      ["includeFriends", t("settings.export.scope.friends", { defaultValue: "Friends" })],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="inline-flex cursor-pointer items-center gap-2 select-none">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-neutral-300 accent-theme"
+                        checked={exportScopes[key]}
+                        onChange={(e) =>
+                          setExportScopes((prev) => ({
+                            ...prev,
+                            [key]: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </SettingsCardBody>
+            </SettingsCard>
+          </div>
 
           <AISummarySettings
             value={aiValue}
@@ -678,39 +752,20 @@ export function Settings() {
 
       <Modal
         isOpen={isOpen}
-        style={{
-          content: {
-            top: "50%",
-            left: "50%",
-            right: "auto",
-            bottom: "auto",
-            marginRight: "-50%",
-            transform: "translate(-50%, -50%)",
-            padding: "0",
-            border: "none",
-            borderRadius: "16px",
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "center",
-            alignItems: "center",
-            background: "transparent",
-          },
-          overlay: {
-            backgroundColor: "rgba(0, 0, 0, 0.5)",
-            zIndex: 1000,
-          },
-        }}
+        onRequestClose={() => setIsOpen(false)}
+        contentLabel={t("settings.import_result")}
+        panelClassName="p-6"
       >
-        <div className="flex flex-col items-start bg-w p-4">
-          <h1 className="text-2xl font-bold t-primary">{t("settings.import_result")}</h1>
-          <p className="text-base dark:text-white">{msg}</p>
+        <div className="flex flex-col items-start">
+          <h1 className="text-xl font-bold tracking-[-0.02em] t-primary">{t("settings.import_result")}</h1>
+          <p className="mt-2 text-base t-primary">{msg}</p>
           <div className="flex w-full flex-col items-start">
-            <p className="mt-2 text-base font-bold dark:text-white">{t("settings.import_skipped")}</p>
+            <p className="mt-4 text-base font-bold t-primary">{t("settings.import_skipped")}</p>
             <ul className="flex max-h-64 w-full flex-col items-start overflow-auto">
               {msgList.map((item, idx) => (
-                <p key={idx} className="text-sm dark:text-white">
+                <li key={idx} className="text-sm t-primary">
                   {t("settings.import_skipped_item$title$reason", { title: item.title, reason: item.reason })}
-                </p>
+                </li>
               ))}
             </ul>
           </div>

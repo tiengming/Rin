@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, Suspense, lazy } from "react";
+import "katex/dist/katex.min.css";
+import { Children, cloneElement, isValidElement, useCallback, useEffect, useMemo, useRef, useState, Suspense, lazy } from "react";
 import ReactMarkdown from "react-markdown";
 import gfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -6,9 +7,14 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus, base16AteliersulphurpoolLight } from "react-syntax-highlighter/dist/esm/styles/prism";
+import remarkBreaks from "remark-breaks";
 import { useColorMode } from "../utils/darkModeUtils";
 import remarkMermaid from "../remark/remarkMermaid";
-import remarkAlert from "remark-github-blockquote-alert";
+import { remarkAlert } from "remark-github-blockquote-alert";
+import { parseImageUrlMetadata } from "../utils/image-upload";
+import { shouldRenderMarkdownImageAsBlock } from "../utils/markdown-image";
+import { useImageLoadState } from "../utils/use-image-load-state";
+import { drawBlurhashToCanvas } from "../utils/blurhash";
 import "yet-another-react-lightbox/styles.css";
 import "yet-another-react-lightbox/plugins/thumbnails.css";
 import "yet-another-react-lightbox/plugins/captions.css";
@@ -36,11 +42,6 @@ function countNewlinesBeforeNode(content: string, offset: number): number {
   return count;
 }
 
-function isMarkdownImageLinkAtEnd(content: string): boolean {
-  const trimmed = content.trimEnd();
-  return trimmed.endsWith(")");
-}
-
 function MarkdownImage({
   src,
   alt,
@@ -48,6 +49,7 @@ function MarkdownImage({
   rounded,
   scale,
   compact,
+  className,
 }: {
   src?: string;
   alt?: string;
@@ -55,25 +57,67 @@ function MarkdownImage({
   rounded: boolean;
   scale: string;
   compact?: boolean;
+  className?: string;
 }) {
   const shouldCrop = compact && !rounded;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const { src: cleanSrc, blurhash, width, height } = parseImageUrlMetadata(src);
+  const { failed, imageRef, loaded, onError, onLoad } = useImageLoadState(cleanSrc);
+  const roundedClass = rounded ? "rounded-xl" : "";
+  const aspectRatio = shouldCrop ? "16 / 9" : width && height ? `${width} / ${height}` : "auto";
+
+  useEffect(() => {
+    if (!blurhash || !canvasRef.current) {
+      return;
+    }
+    try {
+      drawBlurhashToCanvas(canvasRef.current, blurhash);
+    } catch (error) {
+      console.error("Failed to render blurhash", error);
+    }
+  }, [blurhash]);
 
   return (
     <div
-      className="relative inline-block overflow-hidden transition-all hover:scale-[1.02] active:scale-[0.98] cursor-zoom-in"
+      className={`relative inline-block max-w-full overflow-hidden transition-all hover:scale-[1.02] active:scale-[0.98] cursor-zoom-in ${roundedClass}`}
       style={{
         width: `calc(${scale} * 100%)`,
         borderRadius: rounded ? "1.5rem" : "0",
         boxShadow: rounded ? "0 20px 40px -10px rgba(0,0,0,0.1)" : "none",
-        aspectRatio: shouldCrop ? "16 / 9" : "auto",
+        aspectRatio,
       }}
-      onClick={() => src && show(src)}
+      onClick={() => {
+        const target = imageRef.current?.src || cleanSrc;
+        if (target) show(target);
+      }}
     >
+      {blurhash && !loaded ? (
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className={`absolute inset-0 h-full w-full scale-110 blur-sm ${roundedClass}`}
+        />
+      ) : null}
+      {failed && !blurhash ? (
+        <span
+          aria-label={alt || undefined}
+          role={alt ? "img" : undefined}
+          className={`${rounded ? "flex min-h-32 min-w-48" : "inline-flex h-8 w-8"} items-center justify-center bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500 ${roundedClass}`}
+        >
+          <i className="ri-image-line" aria-hidden="true" />
+        </span>
+      ) : null}
       <img
-        src={src}
+        ref={imageRef}
+        src={cleanSrc}
         alt={alt}
-        loading="lazy"
-        className={`toc-content max-w-full h-auto mx-auto ${shouldCrop ? "h-full object-cover object-top" : ""}`}
+        width={width}
+        height={height}
+        onLoad={onLoad}
+        onError={onError}
+        className={`toc-content mx-auto max-w-full h-auto cursor-zoom-in transition-opacity ${roundedClass} ${className || ""} ${
+          shouldCrop ? "h-full object-cover object-top" : ""
+        } ${failed ? "hidden" : blurhash && !loaded ? "opacity-0" : "opacity-100"}`}
       />
       {shouldCrop && (
         <span className="absolute bottom-2 right-2 bg-black/40 text-white text-[10px] px-1.5 py-0.5 rounded-lg backdrop-blur-md pointer-events-none">
@@ -203,18 +247,19 @@ export function Markdown({ content, compact }: { content: string; compact?: bool
 
     slides.current = newSlides;
     const foundIndex = images.findIndex((img) => img.src === src);
-    setIndex(foundIndex);
+    if (foundIndex >= 0) {
+      setIndex(foundIndex);
+    }
   }, []);
 
   useEffect(() => {
     slides.current = [];
   }, [content]);
 
-  const headingStyle = useMemo(() => ({ scrollMarginTop: "var(--header-scroll-offset, 7rem)" }), []);
-
   const Content = useMemo(() => (
     <ReactMarkdown
-      remarkPlugins={[gfm, remarkMath, remarkMermaid, remarkAlert]}
+      className="toc-content min-w-0 dark:text-neutral-300 [overflow-wrap:anywhere]"
+      remarkPlugins={[gfm, remarkMath, remarkMermaid, remarkAlert, remarkBreaks]}
       rehypePlugins={[rehypeKatex, rehypeRaw]}
       components={{
         img({ node, src, ...props }) {
@@ -230,10 +275,11 @@ export function Markdown({ content, compact }: { content: string; compact?: bool
               rounded={rounded}
               scale={scale}
               compact={compact}
+              className={props.className}
             />
           );
 
-          if (newlinesBefore >= 1 || isMarkdownImageLinkAtEnd(previousContent + "![" + (props.alt || "") + "](" + src + ")")) {
+          if (shouldRenderMarkdownImageAsBlock(previousContent, newlinesBefore)) {
             return (
               <span className="block w-full text-center my-6">
                 <Image scale="0.85" rounded={true} />
@@ -246,13 +292,6 @@ export function Markdown({ content, compact }: { content: string; compact?: bool
               </span>
             );
           }
-        },
-        iframe({ node, ...props }) {
-            return (
-                <div className="w-full aspect-video rounded-2xl overflow-hidden my-6 border border-black/5 dark:border-white/5 shadow-sm">
-                    <iframe {...props} className="w-full h-full" />
-                </div>
-            )
         },
         code(props) {
           const { children, className, node, ...rest } = props;
@@ -288,34 +327,205 @@ export function Markdown({ content, compact }: { content: string; compact?: bool
             </code>
           );
         },
-        blockquote({ node, children, ...props }) {
+        blockquote({ children, ...props }) {
           return (
-            <blockquote {...props}>
+            <blockquote
+              className="border-l-4 border-gray-300 dark:border-gray-500 pl-4 italic text-gray-500 dark:text-gray-400"
+              {...props}
+            >
               {children}
             </blockquote>
           );
         },
-        h1: ({ node, ...props }) => <h1 id={props.children?.toString()} style={headingStyle} {...props} />,
-        h2: ({ node, ...props }) => <h2 id={props.children?.toString()} style={headingStyle} {...props} />,
-        h3: ({ node, ...props }) => <h3 id={props.children?.toString()} style={headingStyle} {...props} />,
-        h4: ({ node, ...props }) => <h4 id={props.children?.toString()} style={headingStyle} {...props} />,
-        p: ({ node, ...props }) => <p {...props} />,
-        ul: ({ node, ...props }) => <ul {...props} />,
-        ol: ({ node, ...props }) => <ol {...props} />,
-        li: ({ node, ...props }) => <li {...props} />,
-        a: ({ node, ...props }) => <a {...props} />,
-        hr: ({ node, ...props }) => <hr {...props} />,
-        table: ({ node, ...props }) => <table {...props} />,
-        th: ({ node, ...props }) => <th {...props} />,
-        td: ({ node, ...props }) => <td {...props} />,
+        em({ children, ...props }) {
+          return (
+            <em className="ml-[1px] mr-[4px]" {...props}>
+              {children}
+            </em>
+          );
+        },
+        strong({ children, ...props }) {
+          return (
+            <strong className="mx-[1px]" {...props}>
+              {children}
+            </strong>
+          );
+        },
+        ul({ children, className, ...props }) {
+          const listClass = className?.includes("contains-task-list")
+            ? "list-none pl-5"
+            : "list-disc pl-5 mt-2";
+          return (
+            <ul className={listClass} {...props}>
+              {children}
+            </ul>
+          );
+        },
+        ol({ children, ...props }) {
+          return (
+            <ol className="list-decimal pl-5" {...props}>
+              {children}
+            </ol>
+          );
+        },
+        li({ children, ...props }) {
+          return (
+            <li className="pl-2 py-1" {...props}>
+              {children}
+            </li>
+          );
+        },
+        a({ children, ...props }) {
+          return (
+            <a
+              className="break-words text-[#0686c8] hover:underline dark:text-[#2590f1] [overflow-wrap:anywhere]"
+              {...props}
+            >
+              {children}
+            </a>
+          );
+        },
+        h1({ children, ...props }) {
+          return (
+            <h1
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-3xl font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h1>
+          );
+        },
+        h2({ children, ...props }) {
+          return (
+            <h2
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-2xl font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h2>
+          );
+        },
+        h3({ children, ...props }) {
+          return (
+            <h3
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-xl font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h3>
+          );
+        },
+        h4({ children, ...props }) {
+          return (
+            <h4
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-lg font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h4>
+          );
+        },
+        h5({ children, ...props }) {
+          return (
+            <h5
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-base font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h5>
+          );
+        },
+        h6({ children, ...props }) {
+          return (
+            <h6
+              id={children?.toString()}
+              {...props}
+              className={`${props.className || ""} mt-4 break-words text-sm font-bold [overflow-wrap:anywhere]`.trim()}
+              style={{ ...props.style, scrollMarginTop: "var(--header-scroll-offset, 7rem)" }}
+            >
+              {children}
+            </h6>
+          );
+        },
+        p({ children, node, ...props }) {
+          return (
+            <p className="mt-2 break-words py-1 [overflow-wrap:anywhere]" {...props}>
+              {children}
+            </p>
+          );
+        },
+        hr({ children, ...props }) {
+          return <hr className="my-4" {...props} />;
+        },
+        table: ({ node, ...props }) => <table className="table block max-w-full overflow-x-auto" {...props} />,
+        th: ({ node, ...props }) => (
+          <th className="px-4 py-2 border bg-gray-600" {...props} />
+        ),
+        td: ({ node, ...props }) => (
+          <td className="px-4 py-2 border" {...props} />
+        ),
+        sup: ({ children, ...props }) => (
+          <sup className="text-xs mr-[4px]" {...props}>
+            {children}
+          </sup>
+        ),
+        sub: ({ children, ...props }) => (
+          <sub className="text-xs mr-[4px]" {...props}>
+            {children}
+          </sub>
+        ),
+        section({ children, ...props }) {
+          if (props.hasOwnProperty("data-footnotes")) {
+            props.className = `${props.className || ""} mt-8`.trim();
+          }
+          const modifiedChildren = Children.map(children, (child) => {
+            if (isValidElement(child) && (child.props as any).node?.tagName === "ol") {
+              return cloneElement(child, {
+                ...(child.props as any),
+                className: "list-decimal px-10 text-sm text-[#6B7280]",
+              } as any);
+            }
+            return child;
+          });
+          return <section {...props}>{modifiedChildren}</section>;
+        },
+        iframe({ node, src, title, ...props }) {
+          return (
+            <div className="my-4 w-full">
+              <iframe
+                {...props}
+                src={src}
+                title={title || "Embedded content"}
+                className="w-full rounded-xl border border-black/10 dark:border-white/10"
+                style={{ minHeight: "400px" }}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+              />
+            </div>
+          );
+        },
+        div({ children, node, ...props }) {
+          return <div {...props}>{children}</div>;
+        },
       }}
     >
       {content}
     </ReactMarkdown>
-  ), [content, show, colorMode, headingStyle, compact]);
+  ), [content, show, colorMode, compact]);
 
   return (
-    <div ref={containerRef} className="markdown-container prose prose-zinc dark:prose-invert max-w-none prose-apple">
+    <div ref={containerRef} className="markdown-container prose prose-zinc dark:prose-invert max-w-none prose-apple min-w-0 [overflow-wrap:anywhere]">
       {Content}
       {index >= 0 && (
         <Suspense fallback={null}>

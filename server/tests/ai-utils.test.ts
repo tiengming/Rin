@@ -22,4 +22,8 @@ describe("getWorkerAIModelId", () => {
     it("should return empty string for empty input", () => {
         expect(getWorkerAIModelId("")).toBe("");
     });
+
+    it("should map qwen-1.5-7b-chat from the text model presets", () => {
+        expect(getWorkerAIModelId("qwen-1.5-7b-chat")).toBe("@cf/qwen/qwen1.5-7b-chat-awq");
+    });
 });

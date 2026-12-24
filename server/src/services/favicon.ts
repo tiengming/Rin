@@ -2,7 +2,12 @@ import { Hono } from "hono";
 import type { AppContext } from "../core/hono-types";
 import { profileAsync } from "../core/server-timing";
 import { path_join } from "../utils/path";
-import { getStorageObject, getStoragePublicUrl, putStorageObjectAtKey } from "../utils/storage";
+import {
+    deleteStorageObjectAtKey,
+    getStorageObject,
+    getStoragePublicUrl,
+    putStorageObjectAtKey,
+} from "../utils/storage";
 
 // @see https://developers.cloudflare.com/images/url-format#supported-formats-and-limitations
 export const FAVICON_ALLOWED_TYPES: { [key: string]: string } = {
@@ -19,6 +24,76 @@ export function getFaviconKey(env: Env) {
 
 export function getFaviconSvgKey(env: Env) {
     return path_join(env.S3_FOLDER || "", "originFavicon.svg");
+}
+
+export function getSvgFaviconKey(env: Env) {
+    return path_join(env.S3_FOLDER || "", "favicon.svg");
+}
+
+export function getOriginFaviconKey(env: Env, ext: string) {
+    return path_join(env.S3_FOLDER || "", `originFavicon${ext}`);
+}
+
+async function cleanupFaviconAssets(env: Env, keepKeys: string[]) {
+    const keep = new Set(keepKeys);
+    const candidates = new Set<string>([
+        ...Object.values(FAVICON_ALLOWED_TYPES).map((ext) => getOriginFaviconKey(env, ext)),
+        getFaviconKey(env),
+        getSvgFaviconKey(env),
+    ]);
+
+    for (const key of candidates) {
+        if (keep.has(key)) {
+            continue;
+        }
+        try {
+            await deleteStorageObjectAtKey(env, key);
+        } catch (error) {
+            console.warn(`Failed to delete stale favicon asset "${key}":`, error);
+        }
+    }
+}
+
+// Cloudflare Image Resizing cannot transform SVG sources, so SVG avatars are
+// proxied as-is instead of going through buildFaviconFromSource.
+export function isSvgSource(url: string) {
+    if (url.toLowerCase().startsWith("data:image/svg+xml")) {
+        return true;
+    }
+    try {
+        return new URL(url).pathname.toLowerCase().endsWith(".svg");
+    } catch {
+        return false;
+    }
+}
+
+async function fetchSvgFavicon(c: AppContext, sourceUrl: string, svgFaviconKey: string) {
+    const env = c.get('env');
+
+    const cached = await profileAsync(c, 'favicon_svg_fetch', () => getStorageObject(env, svgFaviconKey));
+    if (cached) {
+        c.header("Content-Type", "image/svg+xml");
+        c.header("Cache-Control", "public, max-age=31536000");
+        return c.body(await profileAsync(c, 'favicon_svg_body', () => cached.arrayBuffer()));
+    }
+
+    const response = await fetch(new Request(sourceUrl, {
+        headers: c.req.raw.headers,
+    }));
+    if (!response.ok) {
+        return response;
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    await putStorageObjectAtKey(env, svgFaviconKey, new Uint8Array(arrayBuffer), "image/svg+xml");
+
+    return new Response(arrayBuffer, {
+        status: 200,
+        headers: {
+            "Content-Type": "image/svg+xml",
+            "Cache-Control": "public, max-age=31536000",
+        },
+    });
 }
 
 async function buildFaviconFromSource(c: AppContext, sourceUrl: string, faviconKey: string) {
@@ -68,22 +143,41 @@ export function FaviconService(): Hono {
         const env = c.get('env');
         const clientConfig = c.get('clientConfig');
         const faviconKey = getFaviconKey(env);
-        const faviconSvgKey = getFaviconSvgKey(env);
+        const uploadedSvgKey = getFaviconSvgKey(env);
+        const generatedSvgKey = getSvgFaviconKey(env);
 
         try {
-            // 1. Try to serve SVG first if it exists
-            const svgResponse = await profileAsync(c, 'favicon_svg_fetch', () => getStorageObject(env, faviconSvgKey));
-            if (svgResponse) {
+            // 1. Try to serve uploaded SVG favicon first if it exists
+            let uploadedSvg: Response | null = null;
+            try {
+                uploadedSvg = await profileAsync(c, 'favicon_uploaded_svg_fetch', () => getStorageObject(env, uploadedSvgKey));
+            } catch (error) {
+                console.warn("Failed to check uploaded SVG favicon:", error);
+            }
+            if (uploadedSvg) {
                 c.header("Content-Type", "image/svg+xml");
                 c.header("Cache-Control", "public, max-age=31536000");
-                return c.body(await profileAsync(c, 'favicon_svg_body', () => svgResponse.arrayBuffer()));
+                return c.body(await profileAsync(c, 'favicon_uploaded_svg_body', () => uploadedSvg.arrayBuffer()));
             }
 
-            // 2. Try to serve generated WebP
+            // 2. Try to serve cached/generated SVG favicon
+            let generatedSvg: Response | null = null;
+            try {
+                generatedSvg = await profileAsync(c, 'favicon_svg_fetch', () => getStorageObject(env, generatedSvgKey));
+            } catch (error) {
+                console.warn("Failed to check generated SVG favicon:", error);
+            }
+            if (generatedSvg) {
+                c.header("Content-Type", "image/svg+xml");
+                c.header("Cache-Control", "public, max-age=31536000");
+                return c.body(await profileAsync(c, 'favicon_svg_body', () => generatedSvg.arrayBuffer()));
+            }
+
+            // 3. Try to serve generated WebP
             const response = await profileAsync(c, 'favicon_fetch', () => getStorageObject(env, faviconKey));
 
             if (!response) {
-                // 3. Fallback to generating from site avatar
+                // 4. Fallback to generating from site avatar
                 const avatar = await profileAsync(c, 'favicon_avatar', () => clientConfig.get("site.avatar")) as string | undefined;
                 if (!avatar) {
                     c.status(404);
@@ -91,6 +185,17 @@ export function FaviconService(): Hono {
                 }
 
                 const avatarUrl = new URL(avatar, c.req.url).toString();
+                if (isSvgSource(avatarUrl)) {
+                    const svgFavicon = await profileAsync(c, 'favicon_generate_svg', () => fetchSvgFavicon(c, avatarUrl, generatedSvgKey));
+                    if (!svgFavicon.ok) {
+                        c.status(svgFavicon.status as 200 | 400 | 401 | 403 | 404 | 500);
+                        return c.text(await svgFavicon.text());
+                    }
+
+                    c.header("Content-Type", svgFavicon.headers.get("Content-Type") || "image/svg+xml");
+                    c.header("Cache-Control", svgFavicon.headers.get("Cache-Control") || "public, max-age=31536000");
+                    return c.body(await profileAsync(c, 'favicon_svg_body', () => svgFavicon.arrayBuffer()));
+                }
                 const generatedFavicon = await profileAsync(c, 'favicon_generate', () => buildFaviconFromSource(c, avatarUrl, faviconKey));
                 if (!generatedFavicon.ok) {
                     c.status(generatedFavicon.status as 200 | 400 | 401 | 403 | 404 | 500);
@@ -121,7 +226,7 @@ export function FaviconService(): Hono {
         
         try {
             for (const [mimeType, ext] of Object.entries(FAVICON_ALLOWED_TYPES)) {
-                const originFaviconKey = path_join(env.S3_FOLDER || "", `originFavicon${ext}`);
+                const originFaviconKey = getOriginFaviconKey(env, ext);
                 const response = await profileAsync(c, 'favicon_original_fetch', () => getStorageObject(env, originFaviconKey));
 
                 if (response) {
@@ -173,21 +278,25 @@ export function FaviconService(): Hono {
                 return c.text("Disallowed file type");
             }
             
-            const originFaviconKey = path_join(
-                env.S3_FOLDER || "",
-                `originFavicon${FAVICON_ALLOWED_TYPES[file.type]}`,
-            );
+            const originFaviconKey = getOriginFaviconKey(env, FAVICON_ALLOWED_TYPES[file.type]);
 
             await profileAsync(c, 'favicon_origin_put', () => putStorageObjectAtKey(
                 env,
                 originFaviconKey,
-                file
+                file,
+                file.type
             ));
 
             const originFaviconUrl = getStoragePublicUrl(env, originFaviconKey, new URL(c.req.url).origin);
-            const imageRequest = new Request(originFaviconUrl, {
-                headers: c.req.raw.headers,
-            });
+
+            // Cloudflare Image Resizing cannot transform SVG sources; keep the
+            // uploaded SVG as the favicon and serve it directly.
+            if (file.type === "image/svg+xml") {
+                await cleanupFaviconAssets(env, [originFaviconKey]);
+                return c.json({ url: originFaviconUrl });
+            }
+
+            const imageRequest = new Request(originFaviconUrl);
 
             const response = await profileAsync(c, 'favicon_transform_fetch', () => fetch(imageRequest, {
                 cf: {
@@ -211,8 +320,11 @@ export function FaviconService(): Hono {
             await profileAsync(c, 'favicon_put', () => putStorageObjectAtKey(
                 env,
                 faviconKey,
-                new Uint8Array(arrayBuffer)
+                new Uint8Array(arrayBuffer),
+                "image/webp",
             ));
+
+            await cleanupFaviconAssets(env, [originFaviconKey, faviconKey]);
 
             return c.json({ url: getStoragePublicUrl(env, faviconKey, new URL(c.req.url).origin) });
         } catch (error) {

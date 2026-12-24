@@ -1,5 +1,10 @@
 import { path_join } from "./path";
-import { buildS3ObjectUrl, createS3Client, putObject as putS3Object } from "./s3";
+import {
+  buildS3ObjectUrl,
+  createS3Client,
+  deleteObject as deleteS3Object,
+  putObject as putS3Object,
+} from "./s3";
 
 type StorageTarget =
   | {
@@ -86,6 +91,14 @@ function createStorageResponse(object: R2ObjectBody | R2Object, body?: BodyInit 
 
   if (!headers.has("Last-Modified")) {
     headers.set("Last-Modified", object.uploaded.toUTCString());
+  }
+
+  if (!headers.has("Cache-Control")) {
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  }
+
+  if (!headers.has("Access-Control-Allow-Origin")) {
+    headers.set("Access-Control-Allow-Origin", "*");
   }
 
   return new Response(body ?? null, {
@@ -193,4 +206,20 @@ export async function putStorageObjectAtKey(
     key: storageKey,
     url: getStoragePublicUrl(env, storageKey, baseUrl),
   };
+}
+
+export async function deleteStorageObject(env: Env, key: string) {
+  const target = resolveStorageTarget(env);
+  const storageKey = path_join(target.folder, key);
+
+  return deleteStorageObjectAtKey(env, storageKey);
+}
+
+export async function deleteStorageObjectAtKey(env: Env, storageKey: string) {
+  if (env.R2_BUCKET) {
+    await env.R2_BUCKET.delete(storageKey);
+  } else {
+    const client = createS3Client(env);
+    await deleteS3Object(client, env, storageKey);
+  }
 }

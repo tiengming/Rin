@@ -215,6 +215,129 @@ describe('FaviconService', () => {
             }
         });
 
+        it('should serve SVG avatar directly as favicon when avatar is an SVG', async () => {
+            const clientConfig = new TestCacheImpl();
+            await clientConfig.set('site.avatar', 'https://example.com/logo.svg');
+
+            app = new Hono<{ Bindings: Env; Variables: Variables }>();
+            app.use(createMiddleware<{ Bindings: Env; Variables: Variables }>(async (c, next) => {
+                c.set('db', db);
+                c.set('cache', new TestCacheImpl());
+                c.set('serverConfig', new TestCacheImpl());
+                c.set('clientConfig', clientConfig);
+                c.set('jwt', {
+                    sign: async (payload: any) => `mock_token_${payload.id}`,
+                    verify: async (token: string) => token.startsWith('mock_token_') ? { id: 1 } : null,
+                } as JWTUtils);
+                c.set('oauth2', undefined);
+                c.set('env', env);
+                c.set('uid', 1);
+                c.set('admin', true);
+                await next();
+            }));
+            app.route('/', FaviconService());
+
+            const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"></svg>';
+            const originalFetch = globalThis.fetch;
+            globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string'
+                    ? input
+                    : input instanceof URL
+                      ? input.toString()
+                      : input.url;
+
+                if (url === 'https://example.com/logo.svg') {
+                    return new Response(svgContent, {
+                        status: 200,
+                        headers: { 'Content-Type': 'image/svg+xml' },
+                    });
+                }
+
+                const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+                if (url.endsWith('/images/favicon.svg') && method === 'PUT') {
+                    return new Response(null, { status: 200 });
+                }
+
+                if (url.endsWith('/images/favicon.svg')) {
+                    return new Response('missing', { status: 404 });
+                }
+
+                if (url.endsWith('/images/favicon.webp')) {
+                    return new Response('missing', { status: 404 });
+                }
+
+                return originalFetch(input, init);
+            };
+
+            try {
+                const res = await app.request('/', { method: 'GET' }, env);
+                expect(res.status).toBe(200);
+                expect(res.headers.get('content-type')).toBe('image/svg+xml');
+                expect(await res.text()).toBe(svgContent);
+            } finally {
+                globalThis.fetch = originalFetch;
+            }
+        });
+
+        it('should serve cached SVG favicon without refetching the avatar', async () => {
+            const clientConfig = new TestCacheImpl();
+            await clientConfig.set('site.avatar', 'https://example.com/logo.svg');
+
+            app = new Hono<{ Bindings: Env; Variables: Variables }>();
+            app.use(createMiddleware<{ Bindings: Env; Variables: Variables }>(async (c, next) => {
+                c.set('db', db);
+                c.set('cache', new TestCacheImpl());
+                c.set('serverConfig', new TestCacheImpl());
+                c.set('clientConfig', clientConfig);
+                c.set('jwt', {
+                    sign: async (payload: any) => `mock_token_${payload.id}`,
+                    verify: async (token: string) => token.startsWith('mock_token_') ? { id: 1 } : null,
+                } as JWTUtils);
+                c.set('oauth2', undefined);
+                c.set('env', env);
+                c.set('uid', 1);
+                c.set('admin', true);
+                await next();
+            }));
+            app.route('/', FaviconService());
+
+            const cachedSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">cached</svg>';
+            const originalFetch = globalThis.fetch;
+            globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string'
+                    ? input
+                    : input instanceof URL
+                      ? input.toString()
+                      : input.url;
+
+                if (url === 'https://example.com/logo.svg') {
+                    return new Response('avatar should not be fetched when cache exists', { status: 500 });
+                }
+
+                if (url.endsWith('/images/favicon.svg')) {
+                    return new Response(cachedSvg, {
+                        status: 200,
+                        headers: { 'Content-Type': 'image/svg+xml' },
+                    });
+                }
+
+                if (url.endsWith('/images/favicon.webp')) {
+                    return new Response('missing', { status: 404 });
+                }
+
+                return originalFetch(input, init);
+            };
+
+            try {
+                const res = await app.request('/', { method: 'GET' }, env);
+                expect(res.status).toBe(200);
+                expect(res.headers.get('content-type')).toBe('image/svg+xml');
+                expect(await res.text()).toBe(cachedSvg);
+            } finally {
+                globalThis.fetch = originalFetch;
+            }
+        });
+
         it('should return favicon through R2 API when S3_ACCESS_HOST is missing', async () => {
             const r2Env = createMockEnv({
                 S3_ACCESS_HOST: '' as any,
@@ -440,5 +563,192 @@ describe('FaviconService', () => {
             const key = getFaviconKey(env);
             expect(key).toBe('favicon.webp');
         });
+    });
+});
+
+type StoredR2Object = { bytes: Uint8Array; contentType: string };
+
+function createInMemoryR2(initial: Array<[string, Uint8Array, string]> = []) {
+    const store = new Map<string, StoredR2Object>();
+    for (const [key, bytes, contentType] of initial) {
+        store.set(key, { bytes: new Uint8Array(bytes), contentType });
+    }
+
+    async function toBytes(value: any): Promise<Uint8Array> {
+        if (value instanceof Uint8Array) return new Uint8Array(value);
+        if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0));
+        if (value instanceof Blob) return new Uint8Array(await value.arrayBuffer());
+        return new Uint8Array(await new Response(value).arrayBuffer());
+    }
+
+    const bucket = {
+        get: async (key: string) => {
+            const stored = store.get(key);
+            if (!stored) return null;
+            return {
+                key,
+                size: stored.bytes.byteLength,
+                etag: "etag",
+                httpEtag: "etag",
+                uploaded: new Date("2025-01-01T00:00:00Z"),
+                storageClass: "Standard",
+                checksums: {} as R2Checksums,
+                httpMetadata: { contentType: stored.contentType },
+                writeHttpMetadata(headers: Headers) {
+                    headers.set("Content-Type", stored.contentType);
+                },
+                body: new Blob([stored.bytes as BlobPart]).stream(),
+                bodyUsed: false,
+                arrayBuffer: async () => stored.bytes.slice().buffer,
+                text: async () => new TextDecoder().decode(stored.bytes),
+                json: async () => JSON.parse(new TextDecoder().decode(stored.bytes)),
+                blob: async () => new Blob([stored.bytes as BlobPart]),
+                bytes: async () => stored.bytes,
+            } as unknown as R2ObjectBody;
+        },
+        put: async (key: string, value: any, options?: { httpMetadata?: { contentType?: string } }) => {
+            store.set(key, {
+                bytes: await toBytes(value),
+                contentType: options?.httpMetadata?.contentType || "application/octet-stream",
+            });
+            return {} as R2Object;
+        },
+        delete: async (key: string) => {
+            store.delete(key);
+        },
+        head: async (key: string) => {
+            const stored = store.get(key);
+            if (!stored) return null;
+            return { key, size: stored.bytes.byteLength, httpMetadata: { contentType: stored.contentType } } as unknown as R2Object;
+        },
+    } as unknown as R2Bucket;
+
+    return { bucket, store };
+}
+
+describe("FaviconService upload cleanup", () => {
+    let db: any;
+    let sqlite: Database;
+    let env: Env;
+
+    function createFaviconApp(getEnv: () => Env) {
+        const faviconApp = new Hono<{ Bindings: Env; Variables: Variables }>();
+        faviconApp.use(createMiddleware<{ Bindings: Env; Variables: Variables }>(async (c, next) => {
+            c.set("db", db);
+            c.set("cache", new TestCacheImpl());
+            c.set("serverConfig", new TestCacheImpl());
+            c.set("clientConfig", new TestCacheImpl());
+            c.set("jwt", {
+                sign: async (payload: any) => `mock_token_${payload.id}`,
+                verify: async (token: string) => token.startsWith("mock_token_") ? { id: 1 } : null,
+            } as JWTUtils);
+            c.set("oauth2", undefined);
+            c.set("env", getEnv());
+            c.set("uid", 1);
+            c.set("admin", true);
+            await next();
+        }));
+        faviconApp.route("/", FaviconService());
+        return faviconApp;
+    }
+
+    beforeEach(async () => {
+        const mockDB = createMockDB();
+        db = mockDB.db;
+        sqlite = mockDB.sqlite;
+        env = createMockEnv();
+        sqlite.exec(`
+            INSERT INTO users (id, username, openid, avatar, permission)
+            VALUES (1, 'admin', 'gh_admin', 'admin.png', 1)
+        `);
+    });
+
+    afterEach(() => {
+        cleanupTestDB(sqlite);
+    });
+
+    it("deletes stale SVG and origin variants when uploading a raster favicon", async () => {
+        const { bucket, store } = createInMemoryR2([
+            ["images/originFavicon.svg", new TextEncoder().encode("<svg>old</svg>"), "image/svg+xml"],
+            ["images/originFavicon.jpg", new Uint8Array([1]), "image/jpeg"],
+            ["images/favicon.svg", new TextEncoder().encode("<svg>generated</svg>"), "image/svg+xml"],
+        ]);
+        env = createMockEnv({ R2_BUCKET: bucket, S3_ACCESS_HOST: "https://cdn.example.com" as any });
+        const faviconApp = createFaviconApp(() => env);
+
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async (input: any) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            if (url === "https://cdn.example.com/images/originFavicon.png") {
+                return new Response(new Uint8Array([7, 7]), {
+                    status: 200,
+                    headers: { "Content-Type": "image/webp" },
+                });
+            }
+            return new Response(null, { status: 404 });
+        }) as any;
+
+        try {
+            const formData = new FormData();
+            formData.append("file", new File([new Uint8Array([1, 2]) as BlobPart], "favicon.png", { type: "image/png" }));
+            const upload = await faviconApp.request("/", {
+                method: "POST",
+                headers: { Authorization: "Bearer mock_token_1" },
+                body: formData,
+            }, env);
+
+            expect(upload.status).toBe(200);
+            expect(store.has("images/originFavicon.svg")).toBe(false);
+            expect(store.has("images/originFavicon.jpg")).toBe(false);
+            expect(store.has("images/favicon.svg")).toBe(false);
+            expect(store.has("images/originFavicon.png")).toBe(true);
+            expect(store.get("images/favicon.webp")?.bytes).toEqual(new Uint8Array([7, 7]));
+
+            const favicon = await faviconApp.request("/", { method: "GET" }, env);
+            expect(favicon.status).toBe(200);
+            expect(favicon.headers.get("content-type")).toBe("image/webp");
+            expect(new Uint8Array(await favicon.arrayBuffer())).toEqual(new Uint8Array([7, 7]));
+
+            const original = await faviconApp.request("/original", { method: "GET" }, env);
+            expect(original.status).toBe(200);
+            expect(original.headers.get("content-type")).toBe("image/png");
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+
+    it("deletes stale raster variants when uploading an SVG favicon", async () => {
+        const { bucket, store } = createInMemoryR2([
+            ["images/originFavicon.png", new Uint8Array([1, 2, 3]), "image/png"],
+            ["images/favicon.webp", new Uint8Array([4, 5]), "image/webp"],
+            ["images/favicon.svg", new TextEncoder().encode("<svg>generated</svg>"), "image/svg+xml"],
+        ]);
+        env = createMockEnv({ R2_BUCKET: bucket });
+        const faviconApp = createFaviconApp(() => env);
+
+        const svgBytes = new TextEncoder().encode("<svg>new</svg>");
+        const formData = new FormData();
+        formData.append("file", new File([svgBytes as BlobPart], "favicon.svg", { type: "image/svg+xml" }));
+        const upload = await faviconApp.request("/", {
+            method: "POST",
+            headers: { Authorization: "Bearer mock_token_1" },
+            body: formData,
+        }, env);
+
+        expect(upload.status).toBe(200);
+        expect(store.has("images/originFavicon.png")).toBe(false);
+        expect(store.has("images/favicon.webp")).toBe(false);
+        expect(store.has("images/favicon.svg")).toBe(false);
+        expect(store.has("images/originFavicon.svg")).toBe(true);
+
+        const favicon = await faviconApp.request("/", { method: "GET" }, env);
+        expect(favicon.status).toBe(200);
+        expect(favicon.headers.get("content-type")).toBe("image/svg+xml");
+        expect(await favicon.text()).toBe("<svg>new</svg>");
+
+        const original = await faviconApp.request("/original", { method: "GET" }, env);
+        expect(original.status).toBe(200);
+        expect(original.headers.get("content-type")).toBe("image/svg+xml");
+        expect(await original.text()).toBe("<svg>new</svg>");
     });
 });

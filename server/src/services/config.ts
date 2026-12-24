@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { wrapTime } from "hono/timing";
 import type { AppContext } from "../core/hono-types";
+import { adminOnly } from "../core/route-boundaries";
 import { setAIConfig, getAIConfig } from "../utils/db-config";
 import {
     testAIModel,
@@ -12,7 +13,7 @@ import {
     AI_TAGS_SYSTEM_PROMPT,
     AI_REFORMAT_SYSTEM_PROMPT,
     generateAIImage,
-    generateAISummaryResult
+    generateAISummaryResult,
 } from "../utils/ai";
 import { notify } from "../utils/webhook";
 import { putStorageObject } from "../utils/storage";
@@ -51,13 +52,7 @@ export function ConfigService(): Hono {
 
     // POST /config/test-ai - Test AI model configuration
     // NOTE: Must be defined BEFORE /:type route to avoid being captured as a type parameter
-    app.post('/test-ai', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.json({ error: 'Unauthorized' }, 401);
-        }
-
+    app.post('/test-ai', adminOnly(async (c: AppContext) => {
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
         const body = await wrapTime(c, 'request_body', c.req.json());
@@ -79,20 +74,23 @@ export function ConfigService(): Hono {
         // Use unified test function
         const result = await wrapTime(c, 'ai_test', testAIModel(env, testConfig, testPrompt));
         return c.json(result);
-    });
+    }, { format: 'json' }));
 
 
     // GET /config/ai-models - List available AI models
-    app.get("/ai-models", async (c: AppContext) => {
+    app.get("/ai-models", adminOnly(async (c: AppContext) => {
         const env = c.get("env");
         try {
-            if (env.AI && typeof env.AI.models === "function") {
-                const allModels = await env.AI.models();
+            const ai = env.AI as unknown as {
+                models?: () => Promise<any[]>;
+            };
+            if (ai && typeof ai.models === "function") {
+                const allModels = await ai.models();
 
                 const isUUID = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
                 const mapModel = (m: any) => ({
                     id: m.id,
-                    name: m.name || m.id.split("/").pop() || m.id
+                    name: m.name || m.id.split("/").pop() || m.id,
                 });
 
                 const textModels = allModels
@@ -131,7 +129,7 @@ export function ConfigService(): Hono {
                     text: textModels.length > 0 ? textModels : AI_TEXT_MODELS.map(id => ({ id, name: id.split("/").pop() || id })),
                     image: imageModels.length > 0 ? imageModels : AI_IMAGE_MODELS.map(id => ({ id, name: id.split("/").pop() || id })),
                     audio: audioModels.length > 0 ? audioModels : AI_AUDIO_MODELS.map(id => ({ id, name: id.split("/").pop() || id })),
-                    raw: true
+                    raw: true,
                 });
             }
         } catch (e) {
@@ -144,51 +142,72 @@ export function ConfigService(): Hono {
             text: AI_TEXT_MODELS.map(mapPreset),
             image: AI_IMAGE_MODELS.map(mapPreset),
             audio: AI_AUDIO_MODELS.map(mapPreset),
-            raw: false
+            raw: false,
         });
-    });
+    }));
+
+    async function readRequiredStringField(
+        c: AppContext,
+        field: "content" | "prompt",
+    ): Promise<{ value: string } | { response: Response }> {
+        let body: Record<string, unknown> | null = null;
+        try {
+            const parsed = await c.req.json();
+            if (parsed && typeof parsed === "object") {
+                body = parsed as Record<string, unknown>;
+            }
+        } catch {
+            body = null;
+        }
+
+        const value = body?.[field];
+        if (typeof value !== "string" || value.trim().length === 0) {
+            return { response: c.json({ error: `${field} is required` }, 400) };
+        }
+
+        return { value };
+    }
 
     // POST /config/ai-tags - Generate tags for content
-    app.post('/ai-tags', async (c: AppContext) => {
-        const admin = c.get('admin');
-        if (!admin) return c.text('Unauthorized', 401);
-
-        const { content } = await c.req.json();
+    app.post('/ai-tags', adminOnly(async (c: AppContext) => {
+        const parsed = await readRequiredStringField(c, "content");
+        if ("response" in parsed) return parsed.response;
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
 
-        const { result, error } = await executeAITask(env, serverConfig, content, AI_TAGS_SYSTEM_PROMPT, 128);
+        const { result, error, skipped } = await executeAITask(env, serverConfig, parsed.value, AI_TAGS_SYSTEM_PROMPT, 128);
+        if (skipped) return c.json({ error: "AI is not enabled" }, 400);
         if (error) return c.json({ error }, 400);
 
-        const tags = (result || "").split(/\s+/).filter(t => t.length > 0);
+        const tags = (result || "")
+            .split(/[\s,，]+/)
+            .map((tag) => tag.replace(/^#+/, "").trim())
+            .filter((tag) => tag.length > 0);
         return c.json({ tags });
-    });
+    }));
 
     // POST /config/ai-reformat - Reformat markdown content
-    app.post('/ai-reformat', async (c: AppContext) => {
-        const admin = c.get('admin');
-        if (!admin) return c.text('Unauthorized', 401);
-
-        const { content } = await c.req.json();
+    app.post('/ai-reformat', adminOnly(async (c: AppContext) => {
+        const parsed = await readRequiredStringField(c, "content");
+        if ("response" in parsed) return parsed.response;
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
 
-        const { result, error } = await executeAITask(env, serverConfig, content, AI_REFORMAT_SYSTEM_PROMPT, 2048);
+        const { result, error, skipped } = await executeAITask(env, serverConfig, parsed.value, AI_REFORMAT_SYSTEM_PROMPT, 2048);
+        if (skipped) return c.json({ error: "AI is not enabled" }, 400);
         if (error) return c.json({ error }, 400);
 
         return c.json({ content: result });
-    });
+    }));
 
     // POST /config/ai-image - Generate featured image
-    app.post('/ai-image', async (c: AppContext) => {
-        const admin = c.get('admin');
-        if (!admin) return c.text('Unauthorized', 401);
-
-        const { prompt } = await c.req.json();
+    app.post('/ai-image', adminOnly(async (c: AppContext) => {
+        const parsed = await readRequiredStringField(c, "prompt");
+        if ("response" in parsed) return parsed.response;
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
 
-        const { image, error } = await generateAIImage(env, serverConfig, prompt);
+        const { image, error } = await generateAIImage(env, serverConfig, parsed.value);
         if (error || !image) return c.json({ error: error || "Failed to generate image" }, 400);
 
         // Upload generated image to storage
@@ -196,30 +215,22 @@ export function ConfigService(): Hono {
         const uploadResult = await putStorageObject(env, fileName, image, "image/png", new URL(c.req.url).origin);
 
         return c.json({ url: uploadResult.url });
-    });
+    }));
 
     // POST /config/ai-summary - Manual generate summary
-    app.post('/ai-summary', async (c: AppContext) => {
-        const admin = c.get('admin');
-        if (!admin) return c.text('Unauthorized', 401);
-
-        const { content } = await c.req.json();
+    app.post('/ai-summary', adminOnly(async (c: AppContext) => {
+        const parsed = await readRequiredStringField(c, "content");
+        if ("response" in parsed) return parsed.response;
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
 
-        const { summary, error } = await generateAISummaryResult(env, serverConfig, content);
+        const { summary, error } = await generateAISummaryResult(env, serverConfig, parsed.value);
         if (error) return c.json({ error }, 400);
 
         return c.json({ summary });
-    });
+    }));
 
-    app.post('/test-webhook', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.json({ error: 'Unauthorized' }, 401);
-        }
-
+    app.post('/test-webhook', adminOnly(async (c: AppContext) => {
         const env = c.get('env');
         const serverConfig = c.get('serverConfig');
         const body = await wrapTime(c, 'request_body', c.req.json()) as {
@@ -241,7 +252,7 @@ export function ConfigService(): Hono {
         const frontendUrl = new URL(c.req.url).origin;
         const testMessage = body.test_message?.trim() || "This is a test webhook message from Rin settings.";
 
-        if (!webhookUrl || !webhookUrl.trim()) {
+        if (!webhookUrl?.trim()) {
             return c.json({ success: false, error: "Webhook URL is required" }, 400);
         }
 
@@ -283,68 +294,38 @@ export function ConfigService(): Hono {
             const message = error instanceof Error ? error.message : String(error);
             return c.json({ success: false, error: message }, 400);
         }
-    });
+    }, { format: 'json' }));
 
     // GET /config
-    app.get('/', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.get('/', adminOnly(async (c: AppContext) => {
         const serverConfig = c.get('serverConfig');
         const clientConfig = c.get('clientConfig');
         const env = c.get('env');
 
         return c.json(await wrapTime(c, 'config_response', buildCombinedConfigResponse(clientConfig, serverConfig, env)));
-    });
+    }));
 
     // GET /config/health
-    app.get('/health', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.get('/health', adminOnly(async (c: AppContext) => {
         const serverConfig = c.get('serverConfig');
         const clientConfig = c.get('clientConfig');
         const env = c.get('env');
 
         return c.json(await wrapTime(c, 'health_check', buildHealthCheckResponse(clientConfig, serverConfig, env)));
-    });
+    }));
 
-    app.get('/queue-status', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.get('/queue-status', adminOnly(async (c: AppContext) => {
         const db = c.get('db');
         const env = c.get('env');
 
         return c.json(await wrapTime(c, 'queue_status', buildQueueStatusResponse(db, env)));
-    });
+    }));
 
-    app.get('/compat-tasks', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.get('/compat-tasks', adminOnly(async (c: AppContext) => {
         return c.json(await wrapTime(c, 'compat_tasks', buildCompatTasksResponse(c.get('db'), c.get('serverConfig'), c.get('env'))));
-    });
+    }));
 
-    app.post('/compat-tasks/ai-summary', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.post('/compat-tasks/ai-summary', adminOnly(async (c: AppContext) => {
         try {
             const body = c.req.header('content-type')?.includes('application/json')
                 ? await wrapTime(c, 'request_body', c.req.json()) as { force?: boolean }
@@ -354,25 +335,13 @@ export function ConfigService(): Hono {
             const message = error instanceof Error ? error.message : String(error);
             return c.text(message, 400);
         }
-    });
+    }));
 
-    app.get('/compat-tasks/blurhash', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.get('/compat-tasks/blurhash', adminOnly(async (c: AppContext) => {
         return c.json(await wrapTime(c, 'compat_blurhash_list', listBlurhashCompatCandidates(c.get('db'))));
-    });
+    }));
 
-    app.post('/compat-tasks/blurhash/:id', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.post('/compat-tasks/blurhash/:id', adminOnly(async (c: AppContext) => {
         const id = Number(c.req.param('id'));
         if (!Number.isInteger(id) || id <= 0) {
             return c.text('Invalid feed id', 400);
@@ -390,15 +359,9 @@ export function ConfigService(): Hono {
             const status = message === 'Feed not found' ? 404 : 400;
             return c.text(message, status);
         }
-    });
+    }));
 
-    app.post('/queue-status/:id/retry', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.post('/queue-status/:id/retry', adminOnly(async (c: AppContext) => {
         const id = Number(c.req.param('id'));
         if (!Number.isInteger(id) || id <= 0) {
             return c.text('Invalid feed id', 400);
@@ -412,15 +375,9 @@ export function ConfigService(): Hono {
             const status = message === 'Feed not found' ? 404 : 400;
             return c.text(message, status);
         }
-    });
+    }));
 
-    app.delete('/queue-status/:id', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.delete('/queue-status/:id', adminOnly(async (c: AppContext) => {
         const id = Number(c.req.param('id'));
         if (!Number.isInteger(id) || id <= 0) {
             return c.text('Invalid feed id', 400);
@@ -434,7 +391,7 @@ export function ConfigService(): Hono {
             const status = message === 'Feed not found' ? 404 : 400;
             return c.text(message, status);
         }
-    });
+    }));
 
     app.get('/client/bootstrap.js', async (c: AppContext) => {
         const clientConfig = c.get('clientConfig');
@@ -456,7 +413,7 @@ export function ConfigService(): Hono {
     // GET /config/:type
     app.get('/:type', async (c: AppContext) => {
         const admin = c.get('admin');
-        const type = c.req.param('type') || "";
+        const type = c.req.param('type');
         
         if (!isConfigType(type)) {
             return c.text('Invalid type', 400);
@@ -478,13 +435,7 @@ export function ConfigService(): Hono {
     });
 
     // POST /config
-    app.post('/', async (c: AppContext) => {
-        const admin = c.get('admin');
-
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-
+    app.post('/', adminOnly(async (c: AppContext) => {
         const serverConfig = c.get('serverConfig');
         const clientConfig = c.get('clientConfig');
         const env = c.get('env');
@@ -509,19 +460,14 @@ export function ConfigService(): Hono {
         }
 
         return c.json(await buildCombinedConfigResponse(clientConfig, serverConfig, env));
-    });
+    }));
 
     // POST /config/:type
-    app.post('/:type', async (c: AppContext) => {
-        const admin = c.get('admin');
-        const type = c.req.param('type') || "";
+    app.post('/:type', adminOnly(async (c: AppContext) => {
+        const type = c.req.param('type');
         
         if (!isConfigType(type)) {
             return c.text('Invalid type', 400);
-        }
-        
-        if (!admin) {
-            return c.text('Unauthorized', 401);
         }
         
         const serverConfig = c.get('serverConfig');
@@ -537,20 +483,14 @@ export function ConfigService(): Hono {
         }
         
         return c.text('OK');
-    });
+    }));
 
     // DELETE /config/cache
-    app.delete('/cache', async (c: AppContext) => {
-        const admin = c.get('admin');
-        
-        if (!admin) {
-            return c.text('Unauthorized', 401);
-        }
-        
+    app.delete('/cache', adminOnly(async (c: AppContext) => {
         const cache = c.get('cache');
         await cache.clear();
         return c.text('OK');
-    });
+    }));
 
     return app;
 }

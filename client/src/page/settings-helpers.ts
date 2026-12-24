@@ -25,14 +25,25 @@ export const AI_PROVIDER_PRESETS = [
   { value: "zhipu", label: "Zhipu", url: "https://open.bigmodel.cn/api/paas/v4", requiresApiKey: true, requiresApiUrl: true },
 ] as const;
 
+export const DEFAULT_WORKER_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
+
+export const AI_IMAGE_MODEL_PRESETS = [
+  { label: "FLUX.1-schnell", value: "@cf/black-forest-labs/flux-1-schnell" },
+  { label: "Stable Diffusion XL", value: "@cf/stabilityai/stable-diffusion-xl-base-1.0" },
+  { label: "DreamShaper 8", value: "@cf/lykon/dreamshaper-8-lcm" },
+];
+
 export const AI_MODEL_PRESETS: Record<string, string[]> = {
   "worker-ai": [
     "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "@cf/meta/llama-3.1-8b-instruct",
+    "@cf/meta/llama-3-8b-instruct",
     "@cf/qwen/qwen2.5-coder-32b-instruct",
-    "@cf/black-forest-labs/flux-1-schnell",
-    "@cf/stabilityai/stable-diffusion-xl-base-1.0"
+    "@cf/qwen/qwen2.5-7b-instruct",
+    "@cf/mistral/mistral-7b-instruct-v0.3",
+    "@cf/google/gemma-2b-it-lora",
+    "@cf/qwen/qwen1.5-7b-chat-awq"
   ],
   openai: ["gpt-5.2", "gpt-5.1", "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "gpt-5.1-codex", "gpt-5.1-codex-max", "gpt-5.1-codex-mini", "gpt-5-codex", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo", "o3", "o3-mini", "o1", "o1-mini", "o1-preview"],
   claude: ["claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001", "claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
@@ -117,6 +128,53 @@ export async function importWordPressFile(file: File) {
   return client.wp.import(xmlContent);
 }
 
+export interface ExportArchiveOptions {
+  includeEntries?: boolean;
+  includeMoments?: boolean;
+  includeComments?: boolean;
+  includeFriends?: boolean;
+}
+
+export async function exportRinBackupArchive(
+  t: TFunction,
+  showAlert: (message: string) => void,
+  options?: ExportArchiveOptions,
+) {
+  const params = new URLSearchParams();
+  if (options?.includeEntries !== undefined) params.set("includeEntries", String(options.includeEntries));
+  if (options?.includeMoments !== undefined) params.set("includeMoments", String(options.includeMoments));
+  if (options?.includeComments !== undefined) params.set("includeComments", String(options.includeComments));
+  if (options?.includeFriends !== undefined) params.set("includeFriends", String(options.includeFriends));
+  const query = params.toString();
+
+  try {
+    const response = await fetch(`${endpoint}/api/export${query ? `?${query}` : ""}`, {
+      method: "GET",
+      headers: headersWithAuth(),
+      credentials: "include",
+    });
+    if (!response.ok) {
+      showAlert(t("settings.export.failed", { defaultValue: `Export failed (${response.status})` }));
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rin-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    showAlert(
+      t("settings.export.failed", {
+        defaultValue: `Export failed (${error instanceof Error ? error.message : String(error)})`,
+      }),
+    );
+  }
+}
+
 export function buildAIConfigUpdates(updates: Record<string, unknown>) {
   const flatUpdates: Record<string, unknown> = {};
   if (updates.enabled !== undefined) flatUpdates["ai_summary.enabled"] = String(updates.enabled);
@@ -134,8 +192,9 @@ export async function loadAIConfigState() {
     enabled: data?.["ai_summary.enabled"] === "true",
     provider: data?.["ai_summary.provider"] ?? "openai",
     model: data?.["ai_summary.model"] ?? "gpt-4o-mini",
-    apiKeySet: data?.["ai_summary.api_key"] === "••••••••",
+    apiKeySet: data?.["ai_summary.api_key"] === MASKED_SECRET,
     apiUrl: data?.["ai_summary.api_url"] ?? "",
+    imageModel: data?.["ai_summary.image_model"] || DEFAULT_WORKER_IMAGE_MODEL,
   };
 }
 
@@ -204,7 +263,7 @@ export function buildAIConfigDraftValue(
     apiKey: String(serverConfig["ai_summary.api_key"] ?? ""),
     apiKeySet: hasStoredAiApiKey || String(serverConfig["ai_summary.api_key"] ?? "").trim().length > 0,
     apiUrl: String(serverConfig["ai_summary.api_url"] ?? ""),
-    imageModel: String(serverConfig["ai_summary.image_model"] ?? "stable-diffusion-xl"),
+    imageModel: String(serverConfig["ai_summary.image_model"] || DEFAULT_WORKER_IMAGE_MODEL),
   };
 }
 
